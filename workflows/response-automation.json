@@ -1,0 +1,255 @@
+{
+  "name": "Response Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Poll Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT f.* FROM feedback f\nWHERE f.status = 'categorized'\n  AND f.customer_email IS NOT NULL\n  AND f.priority != 'critical'\nORDER BY f.created_at ASC\nLIMIT 5\nFOR UPDATE SKIP LOCKED;",
+        "options": {}
+      },
+      "id": "fetch-categorized",
+      "name": "Fetch Categorized Feedback",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "Feedback DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-results",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "number",
+                "operation": "exists"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-results",
+      "name": "Has Feedback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://ollama:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'llama3', prompt: `You are a customer support agent. Write a brief, empathetic response to the following customer feedback.\\n\\nCustomer Name: ${$json.customer_name || 'Valued Customer'}\\nCategory: ${$json.category}\\nSentiment: ${$json.sentiment}\\nFeedback: \"${$json.content}\"\\n\\nWrite a personalized response that:\\n1. Acknowledges their feedback\\n2. Shows understanding of their concern\\n3. Provides a clear next step or resolution\\n\\nKeep it under 150 words. Be warm but professional. Do not use placeholder text.`, stream: false, options: { temperature: 0.7 } }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "generate-response",
+      "name": "Generate Response via Ollama",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const feedback = item.json;\n  const aiResponse = feedback.response || '';\n  const category = feedback.category || 'general';\n\n  // Select template based on category\n  let templateName;\n  if (['bug_report', 'complaint'].includes(category)) {\n    templateName = 'resolution';\n  } else {\n    templateName = 'acknowledgment';\n  }\n\n  results.push({\n    json: {\n      feedback_id: feedback.id || feedback.feedback_id,\n      customer_email: feedback.customer_email,\n      customer_name: feedback.customer_name || 'Valued Customer',\n      category: category,\n      ai_response: aiResponse.trim(),\n      template: templateName,\n      subject: category === 'bug_report'\n        ? 'Update on your reported issue'\n        : category === 'complaint'\n        ? 'We hear you — here\\'s what we\\'re doing'\n        : category === 'feature_request'\n        ? 'Thanks for your feature suggestion'\n        : 'Thanks for your feedback'\n    }\n  });\n}\n\nreturn results;"
+      },
+      "id": "prepare-email",
+      "name": "Prepare Email Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 240]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://listmonk:9000/api/tx",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ subscriber_email: $json.customer_email, template_id: $json.template === 'resolution' ? 2 : 1, data: { customer_name: $json.customer_name, category: $json.category, response_body: $json.ai_response, subject: $json.subject }, content_type: 'html' }) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "send-via-listmonk",
+      "name": "Send via Listmonk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 240],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "listmonk-credentials",
+          "name": "Listmonk API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT transition_feedback_status(\n  {{ $('Prepare Email Data').item.json.feedback_id }},\n  'categorized',\n  'responded',\n  'response_automation',\n  '{{ JSON.stringify({ email_sent_to: $('Prepare Email Data').item.json.customer_email, template: $('Prepare Email Data').item.json.template }) }}'::jsonb\n);",
+        "options": {}
+      },
+      "id": "update-status",
+      "name": "Mark as Responded",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1560, 240],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "Feedback DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE feedback SET ai_response = '{{ $('Prepare Email Data').item.json.ai_response }}' WHERE id = {{ $('Prepare Email Data').item.json.feedback_id }};",
+        "options": {}
+      },
+      "id": "store-response",
+      "name": "Store AI Response",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1780, 240],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "Feedback DB"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Poll Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Fetch Categorized Feedback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Categorized Feedback": {
+      "main": [
+        [
+          {
+            "node": "Has Feedback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Feedback?": {
+      "main": [
+        [
+          {
+            "node": "Generate Response via Ollama",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Generate Response via Ollama": {
+      "main": [
+        [
+          {
+            "node": "Prepare Email Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Email Data": {
+      "main": [
+        [
+          {
+            "node": "Send via Listmonk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send via Listmonk": {
+      "main": [
+        [
+          {
+            "node": "Mark as Responded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as Responded": {
+      "main": [
+        [
+          {
+            "node": "Store AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "feedback-pipeline"
+    }
+  ]
+}

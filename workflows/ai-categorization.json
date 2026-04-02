@@ -1,0 +1,270 @@
+{
+  "name": "AI Categorization",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 2
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Poll Every 2 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM claim_feedback_batch('new', 'processing', 10, 'ai_categorization');",
+        "options": {}
+      },
+      "id": "claim-batch",
+      "name": "Claim New Feedback",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "Feedback DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-results",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "number",
+                "operation": "exists"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-results",
+      "name": "Has Feedback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://ollama:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'llama3', prompt: `Analyze the following customer feedback and respond with ONLY a JSON object (no other text).\\n\\nFeedback: \"${$json.content}\"\\n\\nRespond with this exact JSON structure:\\n{\\n  \"category\": \"<one of: bug_report, feature_request, complaint, praise, question, other>\",\\n  \"sentiment\": \"<one of: positive, neutral, negative>\",\\n  \"priority\": \"<one of: critical, high, medium, low>\",\\n  \"summary\": \"<brief one-sentence summary>\"\\n}`, stream: false, options: { temperature: 0.1 } }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "ollama-categorize",
+      "name": "Ollama Categorization",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const feedbackId = item.json.id || item.json.feedback_id;\n  const responseText = item.json.response;\n\n  let parsed;\n  try {\n    // Extract JSON from the response (handle cases where model adds extra text)\n    const jsonMatch = responseText.match(/\\{[\\s\\S]*\\}/);\n    if (!jsonMatch) throw new Error('No JSON found in response');\n    parsed = JSON.parse(jsonMatch[0]);\n  } catch (e) {\n    // Fallback categorization if AI response is malformed\n    parsed = {\n      category: 'other',\n      sentiment: 'neutral',\n      priority: 'medium',\n      summary: 'Unable to parse AI categorization'\n    };\n  }\n\n  // Validate enum values\n  const validCategories = ['bug_report', 'feature_request', 'complaint', 'praise', 'question', 'other'];\n  const validSentiments = ['positive', 'neutral', 'negative'];\n  const validPriorities = ['critical', 'high', 'medium', 'low'];\n\n  results.push({\n    json: {\n      feedback_id: feedbackId,\n      category: validCategories.includes(parsed.category) ? parsed.category : 'other',\n      sentiment: validSentiments.includes(parsed.sentiment) ? parsed.sentiment : 'neutral',\n      priority: validPriorities.includes(parsed.priority) ? parsed.priority : 'medium',\n      summary: parsed.summary || ''\n    }\n  });\n}\n\nreturn results;"
+      },
+      "id": "parse-ai-response",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 240]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT update_feedback_categorization(\n  {{ $json.feedback_id }},\n  '{{ $json.category }}',\n  '{{ $json.sentiment }}'::feedback_sentiment,\n  '{{ $json.priority }}'::feedback_priority\n);",
+        "options": {}
+      },
+      "id": "update-categorization",
+      "name": "Update Categorization",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1340, 240],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "Feedback DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "auto-respond-check",
+              "leftValue": "={{ $('Parse AI Response').item.json.priority }}",
+              "rightValue": "critical",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-auto-respond",
+      "name": "Auto-Respondable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 240]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/trigger-response",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "feedback_id",
+              "value": "={{ $('Parse AI Response').item.json.feedback_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "trigger-response",
+      "name": "Trigger Response Workflow",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 180]
+    },
+    {
+      "parameters": {},
+      "id": "noop-critical",
+      "name": "Route to Human Review",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1780, 360]
+    }
+  ],
+  "connections": {
+    "Poll Every 2 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Claim New Feedback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim New Feedback": {
+      "main": [
+        [
+          {
+            "node": "Has Feedback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Feedback?": {
+      "main": [
+        [
+          {
+            "node": "Ollama Categorization",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Ollama Categorization": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Update Categorization",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Categorization": {
+      "main": [
+        [
+          {
+            "node": "Auto-Respondable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Auto-Respondable?": {
+      "main": [
+        [
+          {
+            "node": "Trigger Response Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route to Human Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "feedback-pipeline"
+    }
+  ]
+}

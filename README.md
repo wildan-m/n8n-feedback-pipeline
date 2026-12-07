@@ -62,8 +62,8 @@ curl -X POST http://localhost:5678/webhook/feedback-intake \
   -H "Content-Type: application/json" \
   -d '{
     "source": "web_form",
-    "customer_email": "customer@example.com",
-    "customer_name": "Jane Doe",
+    "customer_email": "customer1@feedbackdesk.test",
+    "customer_name": "Test Customer 1",
     "content": "The checkout process keeps timing out when I try to apply a discount code.",
     "metadata": {
       "page_url": "/checkout",
@@ -71,6 +71,8 @@ curl -X POST http://localhost:5678/webhook/feedback-intake \
     }
   }'
 ```
+
+The customer names, email addresses and feedback shown in this README are fictional test data.
 
 ## Pipeline Stages
 
@@ -123,4 +125,4 @@ The lock is held for the duration of the transaction and released automatically 
 
 ## License
 
-MIT
+Proprietary, all rights reserved. The repository is public so the code can be read; using, copying or distributing it needs written permission. See [LICENSE](LICENSE).
